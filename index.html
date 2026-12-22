@@ -294,10 +294,24 @@
         .flt-buscar input:focus { border-color: #FFE600; }
         .flt-buscar input::placeholder { color: #777; font: 500 15px 'Outfit', sans-serif; }
         .flt-buscar button { padding: 0 18px; border: none; border-radius: 12px; background: #3483FA; color: #fff; font: 700 15px 'Outfit', sans-serif; cursor: pointer; }
-        .flt-acc label {
-            display: block; text-align: center; padding: 14px 8px; border-radius: 12px; cursor: pointer;
-            background: #1e1e2e; border: 1px solid #34344a; color: #e8e8f0; font: 700 15px 'Outfit', sans-serif;
+        /* Cámara adentro de la app: carrete · disparador · linterna */
+        .flt-cam { position: relative; border-radius: 12px; overflow: hidden; background: #000; }
+        .flt-cam video { display: block; width: 100%; height: 46vh; object-fit: cover; }
+        .flt-ctrl {
+            position: absolute; left: 0; right: 0; bottom: 0; padding: 12px 14px; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center;
+            background: linear-gradient(transparent, rgba(0, 0, 0, 0.75));
         }
+        .flt-ctrl label, .flt-ctrl .luz, .flt-otra > * {
+            text-align: center; padding: 11px 12px; border-radius: 12px; cursor: pointer;
+            background: rgba(30, 30, 46, 0.92); border: 1px solid #4a4a62; color: #fff; font: 700 14px 'Outfit', sans-serif;
+        }
+        .flt-ctrl label { justify-self: start; }
+        .flt-ctrl .luz { justify-self: end; }
+        .flt-ctrl .luz.active { background: #FFE600; color: #111; }
+        .flt-disparo { grid-column: 2; width: 68px; height: 68px; border-radius: 50%; border: 4px solid #fff; background: #FFE600; box-shadow: inset 0 0 0 3px #111; cursor: pointer; }
+        .flt-disparo:active { transform: scale(0.92); }
+        .flt-disparo:disabled { opacity: 0.4; }
+        .flt-otra { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
         .flt-estado { font-size: 13px; color: #aaa; text-align: center; margin-top: 10px; }
         .flt-estado:empty { display: none; }
         .flt-estado.mal { color: #ef9a9a; }
@@ -372,9 +386,19 @@
 
         <div id="faltantesArea" style="display:none;">
             <div class="flt-panel">
-                <div class="flt-acc">
-                    <label>🖼 Del carrete<input type="file" accept="image/*" multiple hidden onchange="fltFotos(this)"></label>
+                <div class="flt-cam" id="fltCamBox" style="display:none;">
+                    <video id="fltVideo" playsinline muted autoplay></video>
+                    <div class="flt-ctrl">
+                        <label for="fltGal">🖼 Carrete</label>
+                        <button class="flt-disparo" id="fltDisparo" onclick="fltDisparar()" aria-label="Sacar la foto" disabled></button>
+                        <button class="luz" id="fltLuz" onclick="fltLinterna()" aria-label="Linterna" style="display:none;">🔦</button>
+                    </div>
                 </div>
+                <div class="flt-otra" id="fltOtra">
+                    <button onclick="abrirFaltantes()">📷 Otra foto</button>
+                    <label for="fltGal">🖼 Carrete</label>
+                </div>
+                <input type="file" id="fltGal" accept="image/*" multiple hidden onchange="fltFotos(this)">
                 <form class="flt-buscar" onsubmit="fltEscribir(event)">
                     <input id="fltNum" type="text" inputmode="numeric" autocomplete="off" enterkeyhint="search"
                         aria-label="Número de envío o de venta" placeholder="N° de envío o venta"
@@ -794,20 +818,93 @@
         ];
         const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-        // Tocar Faltantes = abrir la cámara directo (carrete y escribir quedan abajo)
+        // Tocar Faltantes = cámara prendida acá adentro, con el carrete y el campo para escribir a mano
         function abrirFaltantes() {
             if (currentStream || scanning) detenerEscaneo();
             document.getElementById('resultArea').innerHTML = '';
-            document.getElementById('faltantesArea').style.display = 'block';
+            const area = document.getElementById('faltantesArea');
+            area.style.display = 'block';
             document.getElementById('fltBtn').classList.add('active');
             if (fltOcupado) return;
-            document.getElementById('fltCam').click();
+            document.getElementById('fltRes').innerHTML = '';
+            fltEstado('');
+            prenderCam();
+            area.scrollIntoView({ block: 'start', behavior: 'smooth' });
             prepararLector().catch(() => {});       // mientras se saca la foto, todo queda listo
             sesionesML();
         }
         function cerrarFaltantes() {
+            apagarCam();
             document.getElementById('faltantesArea').style.display = 'none';
             document.getElementById('fltBtn').classList.remove('active');
+        }
+        let fltStream = null, fltQuiere = false, fltPedido = 0;      // fltQuiere: la cámara tiene que estar prendida
+        async function prenderCam() {
+            fltQuiere = true;
+            document.getElementById('fltCamBox').style.display = 'block';
+            document.getElementById('fltOtra').style.display = 'none';
+            if (fltStream) return;
+            const pedido = ++fltPedido, video = document.getElementById('fltVideo');
+            let st;
+            try {
+                st = await navigator.mediaDevices.getUserMedia({
+                    audio: false,
+                    video: { facingMode: { ideal: 'environment' }, width: { ideal: 2560 }, height: { ideal: 1440 } },
+                });
+            } catch (e) {
+                if (pedido !== fltPedido) return;
+                apagarCam();
+                fltEstado('No pude prender la cámara acá adentro. Abro la del celular.', true);
+                document.getElementById('fltCam').click();
+                return;
+            }
+            // mientras se prendía, se cerró o se eligió otra cosa
+            if (pedido !== fltPedido || !fltQuiere) { st.getTracks().forEach(t => t.stop()); return; }
+            fltStream = st;
+            video.srcObject = st;
+            await video.play().catch(() => {});
+            if (fltStream !== st) return;
+            document.getElementById('fltDisparo').disabled = false;
+            const track = st.getVideoTracks()[0];
+            const caps = track.getCapabilities ? track.getCapabilities() : {};
+            document.getElementById('fltLuz').style.display = caps.torch ? '' : 'none';
+            if (caps.focusMode && caps.focusMode.includes('continuous')) track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+        }
+        function soltarCam() {                       // apaga la cámara sin cambiar la pantalla
+            fltPedido++;
+            if (fltStream) fltStream.getTracks().forEach(t => t.stop());
+            fltStream = null;
+            document.getElementById('fltVideo').srcObject = null;
+            document.getElementById('fltDisparo').disabled = true;
+            document.getElementById('fltLuz').style.display = 'none';
+            document.getElementById('fltLuz').classList.remove('active');
+        }
+        function apagarCam() {
+            fltQuiere = false;
+            soltarCam();
+            document.getElementById('fltCamBox').style.display = 'none';
+            document.getElementById('fltOtra').style.display = '';
+        }
+        // Al salir de la app (o abrir el carrete) se suelta la cámara; al volver se prende sola
+        document.addEventListener('visibilitychange', () => {
+            if (!fltQuiere) return;
+            if (document.hidden) soltarCam(); else prenderCam();
+        });
+        async function fltLinterna() {
+            const b = document.getElementById('fltLuz'), on = !b.classList.contains('active');
+            try {
+                await fltStream.getVideoTracks()[0].applyConstraints({ advanced: [{ torch: on }] });
+                b.classList.toggle('active', on);
+            } catch (e) {}
+        }
+        function fltDisparar() {
+            const v = document.getElementById('fltVideo');
+            if (!fltStream || !v.videoWidth || fltOcupado) return;
+            const c = document.createElement('canvas');
+            c.width = v.videoWidth; c.height = v.videoHeight;
+            c.getContext('2d').drawImage(v, 0, 0);
+            if (navigator.vibrate) navigator.vibrate(40);
+            leerFotos([c]);
         }
         function fltEstado(t, mal, pct) {
             const e = document.getElementById('fltEstado'), b = document.getElementById('fltBarra');
@@ -880,7 +977,7 @@
             return [...new Set(out)].filter(n => esEnvio(n) || esVenta(n));
         }
         async function leerFoto(file, nombre) {
-            const [img, w] = await Promise.all([abrirImagen(file), prepararLector()]);
+            const [img, w] = await Promise.all([file instanceof HTMLCanvasElement ? file : abrirImagen(file), prepararLector()]);
             ocrTxt = nombre;
             const votos = new Map(), lecturas = new Set();
             for (ocrPaso = 0; ocrPaso < PASADAS.length; ocrPaso++) {
@@ -897,10 +994,14 @@
         }
         const distancia = (a, b) => a.length !== b.length ? 99 : [...a].filter((c, i) => c !== b[i]).length;
 
-        async function fltFotos(input) {
+        function fltFotos(input) {
             const files = [...input.files]; input.value = '';
+            return leerFotos(files);
+        }
+        async function leerFotos(files) {
             if (!files.length || fltOcupado) return;
             fltOcupado = true;
+            apagarCam();
             consultas.clear();
             document.getElementById('fltRes').innerHTML = '';
             try {
@@ -923,6 +1024,7 @@
             if (!v) { campo.focus(); return; } document.getElementById('fltRes').innerHTML = '';
             if (!esEnvio(v) && !esVenta(v)) { fltEstado(`Revisá el número (tiene ${v.length} dígitos): el de envío son 11 y empieza con 4; el de venta son 16 y empieza con 2000.`, true); return; }
             campo.blur();
+            apagarCam();
             const l = [v];
             fltOcupado = true;
             consultas.clear();
