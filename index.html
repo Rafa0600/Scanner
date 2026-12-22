@@ -286,12 +286,18 @@
 
         /* Faltantes */
         .flt-panel { background: #12121a; border: 1px solid #1e1e2e; border-radius: 16px; padding: 14px; margin-bottom: 16px; }
-        .flt-acc { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-        .flt-acc label, .flt-escribir {
+        .flt-buscar { display: flex; gap: 8px; margin-top: 10px; }
+        .flt-buscar input {
+            flex: 1; min-width: 0; padding: 13px 12px; border-radius: 12px; background: #0a0a0f; border: 1px solid #34344a;
+            color: #fff; font: 700 16px 'JetBrains Mono', monospace; outline: none;
+        }
+        .flt-buscar input:focus { border-color: #FFE600; }
+        .flt-buscar input::placeholder { color: #777; font: 500 15px 'Outfit', sans-serif; }
+        .flt-buscar button { padding: 0 18px; border: none; border-radius: 12px; background: #3483FA; color: #fff; font: 700 15px 'Outfit', sans-serif; cursor: pointer; }
+        .flt-acc label {
             display: block; text-align: center; padding: 14px 8px; border-radius: 12px; cursor: pointer;
             background: #1e1e2e; border: 1px solid #34344a; color: #e8e8f0; font: 700 15px 'Outfit', sans-serif;
         }
-        .flt-escribir { width: 100%; margin-top: 10px; padding: 10px; font-size: 13px; color: #aaa; }
         .flt-estado { font-size: 13px; color: #aaa; text-align: center; margin-top: 10px; }
         .flt-estado:empty { display: none; }
         .flt-estado.mal { color: #ef9a9a; }
@@ -351,7 +357,7 @@
 
         <div class="btn-row">
             <button class="scan-btn" id="scanBtn" onclick="toggleScanner()">📷 Escanear QR</button>
-            <button class="scan-btn flt" id="fltBtn" onclick="toggleFaltantes()">📦 Faltantes</button>
+            <button class="scan-btn flt" id="fltBtn" onclick="abrirFaltantes()">📦 Faltantes</button>
         </div>
 
         <div class="scanner-section" id="scannerSection" style="display:none;">
@@ -367,10 +373,15 @@
         <div id="faltantesArea" style="display:none;">
             <div class="flt-panel">
                 <div class="flt-acc">
-                    <label>📷 Sacar foto<input type="file" accept="image/*" capture="environment" hidden onchange="fltFotos(this)"></label>
                     <label>🖼 Del carrete<input type="file" accept="image/*" multiple hidden onchange="fltFotos(this)"></label>
                 </div>
-                <button class="flt-escribir" onclick="fltEscribir()">⌨ Escribir el número</button>
+                <form class="flt-buscar" onsubmit="fltEscribir(event)">
+                    <input id="fltNum" type="text" inputmode="numeric" autocomplete="off" enterkeyhint="search"
+                        aria-label="Número de envío o de venta" placeholder="N° de envío o venta"
+                        oninput="this.value = this.value.replace(/\D/g, '').slice(0, 16)">
+                    <button type="submit">Buscar</button>
+                </form>
+                <input type="file" id="fltCam" accept="image/*" capture="environment" hidden onchange="fltFotos(this)">
                 <div class="flt-estado" id="fltEstado"></div>
                 <div class="flt-barra" id="fltBarra" style="display:none;"><div></div></div>
             </div>
@@ -783,12 +794,16 @@
         ];
         const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-        function toggleFaltantes() {
-            if (document.getElementById('faltantesArea').style.display !== 'none') return cerrarFaltantes();
+        // Tocar Faltantes = abrir la cámara directo (carrete y escribir quedan abajo)
+        function abrirFaltantes() {
             if (currentStream || scanning) detenerEscaneo();
             document.getElementById('resultArea').innerHTML = '';
             document.getElementById('faltantesArea').style.display = 'block';
             document.getElementById('fltBtn').classList.add('active');
+            if (fltOcupado) return;
+            document.getElementById('fltCam').click();
+            prepararLector().catch(() => {});       // mientras se saca la foto, todo queda listo
+            sesionesML();
         }
         function cerrarFaltantes() {
             document.getElementById('faltantesArea').style.display = 'none';
@@ -803,12 +818,13 @@
         }
 
         // ── Lector de números (Tesseract en el celu, el mismo método de la app Faltantes) ──
-        let tesseractListo = null, ocrWorker = null, ocrPaso = 0, fltOcupado = false;
+        let tesseractListo = null, lector = null, ocrPaso = 0, ocrTxt = '', fltOcupado = false;
+        // [filtro, lado mayor en px, solo números]. Se corta apenas dos pasadas leen exactamente lo mismo.
         const PASADAS = [
-            ['grayscale(1) contrast(1.6) brightness(1.05)', 2],
-            ['none', 1],
-            ['grayscale(1) contrast(1.6) brightness(1.05)', 2, true],
-            ['grayscale(1) contrast(2.4) brightness(1.15)', 2.4, true],
+            ['grayscale(1) contrast(1.6) brightness(1.05)', 1600, true],
+            ['grayscale(1) contrast(1.6) brightness(1.05)', 2000],
+            ['none', 1600],
+            ['grayscale(1) contrast(2.4) brightness(1.15)', 2400, true],
         ];
         function cargarTesseract() {
             if (window.Tesseract) return Promise.resolve();
@@ -821,6 +837,12 @@
             });
             return tesseractListo;
         }
+        function prepararLector() {
+            if (!lector) lector = cargarTesseract().then(() => Tesseract.createWorker('eng', 1, {
+                logger: (m) => { if (m.status === 'recognizing text') fltEstado(ocrTxt, false, (ocrPaso + m.progress) / 2); },
+            })).catch(e => { lector = null; throw e; });
+            return lector;
+        }
         function abrirImagen(file) {
             return new Promise((res, rej) => {
                 const img = new Image(), u = URL.createObjectURL(file);
@@ -829,8 +851,8 @@
                 img.src = u;
             });
         }
-        function variante(img, filtro, escala) {
-            const k = Math.min(escala, 2400 / Math.max(img.width, img.height));
+        function variante(img, filtro, lado) {
+            const k = Math.min(2, lado / Math.max(img.width, img.height));
             const c = document.createElement('canvas');
             c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
             const g = c.getContext('2d'); g.filter = filtro; g.drawImage(img, 0, 0, c.width, c.height);
@@ -858,18 +880,18 @@
             return [...new Set(out)].filter(n => esEnvio(n) || esVenta(n));
         }
         async function leerFoto(file, nombre) {
-            const img = await abrirImagen(file);
-            await cargarTesseract();
-            if (!ocrWorker) ocrWorker = await Tesseract.createWorker('eng', 1, {
-                logger: (m) => { if (m.status === 'recognizing text') fltEstado(ocrWorker.txt, false, (ocrPaso + m.progress) / PASADAS.length); },
-            });
-            ocrWorker.txt = nombre;
-            const votos = new Map();
+            const [img, w] = await Promise.all([abrirImagen(file), prepararLector()]);
+            ocrTxt = nombre;
+            const votos = new Map(), lecturas = new Set();
             for (ocrPaso = 0; ocrPaso < PASADAS.length; ocrPaso++) {
-                const [f, e, soloNums] = PASADAS[ocrPaso];
-                await ocrWorker.setParameters({ tessedit_char_whitelist: soloNums ? '0123456789#' : '' });
-                const { data } = await ocrWorker.recognize(variante(img, f, e));
-                extraerNumeros(data.text).forEach(n => votos.set(n, (votos.get(n) || 0) + 1));
+                const [f, lado, soloNums] = PASADAS[ocrPaso];
+                await w.setParameters({ tessedit_char_whitelist: soloNums ? '0123456789#' : '' });
+                const { data } = await w.recognize(variante(img, f, lado).toDataURL('image/jpeg', 0.95));   // toBlob (lo que usa el lector por su cuenta) demoraba 1 s por pasada
+                const l = extraerNumeros(data.text);
+                l.forEach(n => { votos.set(n, (votos.get(n) || 0) + 1); consultar(n); });   // ML se consulta ya, mientras se confirma la lectura
+                const k = [...l].sort().join();
+                if (k && lecturas.has(k)) break;
+                lecturas.add(k);
             }
             return votos;
         }
@@ -879,6 +901,7 @@
             const files = [...input.files]; input.value = '';
             if (!files.length || fltOcupado) return;
             fltOcupado = true;
+            consultas.clear();
             document.getElementById('fltRes').innerHTML = '';
             try {
                 fltEstado('Preparando el lector…', false, 0);
@@ -893,18 +916,34 @@
                 fltEstado(e.message || 'No pude leer la foto', true);
             } finally { fltOcupado = false; }
         }
-        async function fltEscribir() {
+        async function fltEscribir(ev) {
+            ev.preventDefault();
             if (fltOcupado) return;
-            const v = prompt('N° de envío (11 dígitos) o de venta (16 dígitos):');
-            if (!v) return;
-            const l = extraerNumeros(v);
-            if (!l.length) { fltEstado('Ese número no es de envío (11 dígitos, empieza con 4) ni de venta (16, empieza con 2000).', true); return; }
+            const campo = document.getElementById('fltNum'), v = campo.value;
+            if (!v) { campo.focus(); return; } document.getElementById('fltRes').innerHTML = '';
+            if (!esEnvio(v) && !esVenta(v)) { fltEstado(`Revisá el número (tiene ${v.length} dígitos): el de envío son 11 y empieza con 4; el de venta son 16 y empieza con 2000.`, true); return; }
+            campo.blur();
+            const l = [v];
             fltOcupado = true;
+            consultas.clear();
             try { await fltBuscar(l); } catch (e) { fltEstado(e.message, true); } finally { fltOcupado = false; }
         }
 
-        // ── Mercado Libre: el token se pide una vez por búsqueda ──
-        async function sesionesML() {
+        // ── Mercado Libre: el token se reusa 2 minutos (salvo que haya fallado) ──
+        let sesiones = null, sesionesT = 0;
+        function sesionesML() {
+            if (sesiones && Date.now() - sesionesT < 120000) return sesiones;
+            sesionesT = Date.now();
+            sesiones = pedirSesiones();
+            sesiones.then(l => { if (l.some(c => !c.h)) sesiones = null; });
+            return sesiones;
+        }
+        const consultas = new Map();                 // número → búsqueda en curso (no se repite)
+        function consultar(n) {
+            if (!consultas.has(n)) consultas.set(n, sesionesML().then(ses => buscarVenta(n, ses)));
+            return consultas.get(n);
+        }
+        async function pedirSesiones() {
             return Promise.all(CUENTAS_ML.map(async c => {
                 try {
                     const r = await fetch(c.proxy + '/get-token', { cache: 'no-store' });
@@ -926,9 +965,14 @@
             }
             return { err: true };
         }
+        // Las dos cuentas a la vez
         async function buscarVenta(num, sesiones) {
+            const l = await Promise.all(sesiones.map(c => buscarEnCuenta(num, c)));
+            return l.find(r => r.c) || { num, fallo: l.some(r => r.fallo) };
+        }
+        async function buscarEnCuenta(num, c) {
             let fallo = false;
-            for (const c of sesiones) {
+            {
                 let sid = esEnvio(num) ? num : null, orders = [], ship = null;
                 if (!sid) {
                     const o = await ml(c, 'orders/' + num);
@@ -937,10 +981,10 @@
                     else {
                         const p = await ml(c, 'packs/' + num);
                         if (p.err) fallo = true;
-                        if (!p.d) continue;
+                        if (!p.d) return { num, fallo };
                         orders = (await Promise.all((p.d.orders || []).slice(0, 10).map(x => ml(c, 'orders/' + x.id)))).map(x => x.d).filter(Boolean);
                     }
-                    if (!orders.length) continue;
+                    if (!orders.length) return { num, fallo };
                     sid = ((orders.find(o => (o.shipping || {}).id) || {}).shipping || {}).id;
                 }
                 if (sid) {
@@ -948,8 +992,9 @@
                     if (s.err) fallo = true;
                     // ML a veces muestra el envío también con el token de la otra cuenta: manda el vendedor del envío
                     ship = s.d && (!c.uid || !s.d.sender_id || String(s.d.sender_id) === c.uid) ? s.d : null;
-                    if (!ship && !orders.length) continue;
+                    if (!ship && !orders.length) return { num, fallo };
                 }
+                const pHist = sid ? ml(c, `shipments/${sid}/history`) : null;
                 if (!orders.length && ship.order_id) {
                     const o = await ml(c, 'orders/' + ship.order_id);
                     if (o.d) {
@@ -961,7 +1006,7 @@
                         }
                     }
                 }
-                const h = sid ? await ml(c, `shipments/${sid}/history`) : {};
+                const h = sid ? await pHist : {};
                 const fechas = { ...((ship || {}).status_history || {}), ...((h.d || {}).date_history || {}) };
                 return { num, c, envio: sid ? String(sid) : '', ship, orders, fechas };
             }
@@ -969,14 +1014,16 @@
         }
 
         // ── Historial de preparación (la misma clave que Resumen y Cambios: se pide una sola vez) ──
-        async function histGet(path) {
+        async function histGet(path, callado) {
             let k = '';
             try { k = localStorage.getItem('clave_hist') || ''; } catch (e) {}
             for (let i = 0; i < 2; i++) {
+                if (!k && callado) return null;
                 if (!k) k = (prompt(i ? 'Clave incorrecta. Probá de nuevo:' : 'Clave del historial de preparación (la misma de Resumen y Cambios):') || '').trim();
                 if (!k) return null;
                 let r;
                 try { r = await fetch(HIST_URL + path, { headers: { 'X-Clave': k }, cache: 'no-store' }); } catch (e) { return null; }
+                if (r.status === 401 && callado) return null;
                 if (r.status === 401) { k = ''; try { localStorage.removeItem('clave_hist'); } catch (e) {} continue; }
                 if (!r.ok) return null;
                 try { localStorage.setItem('clave_hist', k); } catch (e) {}
@@ -988,8 +1035,7 @@
         let fltDatos = [];
         async function fltBuscar(nums) {
             fltEstado('Buscando en Mercado Libre…');
-            const ses = await sesionesML();
-            const res = await Promise.all(nums.slice(0, 40).map(n => buscarVenta(n, ses)));
+            const res = await Promise.all(nums.slice(0, 40).map(consultar));
             const hallados = [], vistos = new Set();
             for (const r of res) {
                 if (!r.c) continue;
@@ -999,30 +1045,41 @@
             // una lectura que no existe y difiere en 1 o 2 dígitos de una que sí = la misma mal leída
             const noEstan = res.filter(r => !r.c && !hallados.some(h => distancia(h.num, r.num) <= 2));
 
+            // Primero se muestra lo de Mercado Libre; la preparación se completa enseguida
+            fltDatos = hallados;
+            hallados.forEach(r => { r.filas = undefined; r.centro = null; });
+            const pintar = () => {
+                document.getElementById('fltRes').innerHTML = hallados.map(tarjetaFlt).join('') + noEstan.map(tarjetaNo).join('');
+                fotosArticulos();
+            };
+            pintar();
+            if (!hallados.length) { fltEstado(''); return; }
             fltEstado('Buscando cuándo se preparó…');
             const ids = [...new Set(hallados.flatMap(r => [r.envio, ...r.orders.flatMap(o => [o.id, o.pack_id])]).filter(Boolean).map(String))];
             let filas = null, centro = null;
-            if (ids.length) {
-                const h = await histGet('/api/ventas?ids=' + ids.join(','));
-                filas = h ? h.filas || [] : null;
-                const envios = hallados.map(r => r.envio).filter(Boolean);
-                if (h && envios.length) centro = ((await histGet('/api/prov?ids=' + envios.join(','))) || {}).envios || null;
-            }
+            const envios = hallados.map(r => r.envio).filter(Boolean);
+            const pVentas = histGet('/api/ventas?ids=' + ids.join(','));
+            let hayClave = false;
+            try { hayClave = !!localStorage.getItem('clave_hist'); } catch (e) {}
+            if (!hayClave) await pVentas;                 // sin clave guardada: que la pregunte una sola vez
+            const pCentro = envios.length ? histGet('/api/prov?ids=' + envios.join(','), true) : null;
+            const h = await pVentas;
+            filas = h ? h.filas || [] : null;
+            centro = ((await pCentro) || {}).envios || null;
             for (const r of hallados) {
                 const suyos = new Set([r.envio, ...r.orders.flatMap(o => [o.id, o.pack_id])].filter(Boolean).map(String));
                 r.filas = filas && filas.filter(f => r.envio && f.envio ? String(f.envio) === r.envio : suyos.has(String(f.venta)));
                 r.centro = centro && centro[r.envio];
             }
-            fltDatos = hallados;
-            document.getElementById('fltRes').innerHTML = hallados.map(tarjetaFlt).join('') + noEstan.map(r => `
+            pintar();
+            fltEstado('');
+        }
+        const tarjetaNo = (r) => `
                 <div class="flt-card">
                     <div class="flt-top"><span>#${esc(r.num)}</span></div>
                     <div class="flt-tit">${r.fallo ? 'No pude consultar Mercado Libre' : 'No es de MIKRA ni de CHAYA'}</div>
                     <div class="flt-sub">${r.fallo ? 'Falló la conexión. Probá de nuevo.' : 'O la foto se leyó mal: compará el número y, si no coincide, escribilo.'}</div>
-                </div>`).join('');
-            fltEstado('');
-            fotosArticulos();
-        }
+                </div>`;
 
         // ── Fechas: ML viene con zona horaria; el historial guarda hora argentina sin zona ──
         const TZ = 'America/Argentina/Buenos_Aires';
@@ -1043,10 +1100,11 @@
             const prep = fila && aFecha(fila.est || fila.impreso);
             const impML = aFecha(f.date_first_printed);
             const etq = fila ? `Se preparó ${diaHora(prep)} aprox.`
+                : r.filas === undefined ? 'Buscando cuándo se preparó…'
                 : r.filas === null ? 'No pude ver el historial de preparación.'
                 : impML ? `ML dice que la etiqueta se imprimió ${diaHora(impML)}, pero no está en tu historial.`
                 : 'No está la etiqueta: nunca se imprimió.';
-            const nunca = !fila && r.filas !== null && !impML;
+            const nunca = !fila && !!r.filas && !impML;
             if (s.status === 'delivered') return ['ok', 'Ya figura entregado', etq];
             if (cancel) return ['mal', nunca && !f.date_shipped ? 'CANCELADA · nunca se envió' : 'CANCELADA', `${quien}${cuando ? ' el ' + diaHora(cuando) : ''}. ${etq}`];
             if (s.status === 'not_delivered') return ['ojo', 'No se pudo entregar', etq];
@@ -1103,12 +1161,15 @@
                 </div>`;
         }
         // Foto de cada artículo (la de la variante vendida, si está)
+        const itemsML = new Map();
         async function fotosArticulos() {
             const ses = {};
             fltDatos.forEach(r => { ses[r.c.id] = r.c; });
             await Promise.all([...document.querySelectorAll('#fltRes img[data-item]')].map(async img => {
-                const { d } = await ml(ses[img.dataset.c], `items/${encodeURIComponent(img.dataset.item)}`);
-                if (!d) return;
+                const id = img.dataset.item;
+                if (!itemsML.has(id)) itemsML.set(id, ml(ses[img.dataset.c], `items/${encodeURIComponent(id)}`));
+                const { d } = await itemsML.get(id);
+                if (!d) { itemsML.delete(id); return; }
                 const v = (d.variations || []).find(x => String(x.id) === img.dataset.var);
                 const p = v && (d.pictures || []).find(x => x.id === (v.picture_ids || [])[0]);
                 const u = urlFoto((p && (p.secure_url || p.url)) || d.secure_thumbnail || d.thumbnail);
@@ -1140,6 +1201,7 @@
 
         // Init
         cargarCodigos();
+        setTimeout(() => prepararLector().catch(() => {}), 1500);     // el lector de Faltantes queda bajado de antemano
         pintarUltimo();
         // al volver de la página de ML: códigos y "hace X min" al día
         window.addEventListener('pageshow', (e) => { if (e.persisted) { cargarCodigos(); pintarUltimo(); } });
